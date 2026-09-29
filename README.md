@@ -77,7 +77,7 @@ JWT_SECRET=$(openssl rand -hex 32)
 
 ### 2. Start with Docker Compose
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
 ### 3. Open the Dashboard
