@@ -76,3 +76,30 @@ export interface WakeProgressState {
   message: string;
   bootDetectedSeconds?: number;
 }
+
+export interface SystemMetrics {
+  status: string;
+  timestamp: string;
+  uptimeSeconds: number;
+  uptimeFormatted: string;
+  hostname: string;
+  platform: string;
+  arch: string;
+  rpiModel: string | null;
+  cpu: {
+    usagePercent: number;
+    cores: number;
+    model: string;
+    temperatureC: number | null;
+    temperatureF: number | null;
+    loadAverage: [number, number, number];
+  };
+  memory: {
+    totalBytes: number;
+    freeBytes: number;
+    usedBytes: number;
+    usedPercent: number;
+    usedFormatted: string;
+    totalFormatted: string;
+  };
+}

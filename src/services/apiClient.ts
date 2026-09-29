@@ -1,4 +1,4 @@
-import { Device, WakeEvent, AppSettings, NetworkInterfaceDetail, WakeProgressState, UserSession } from '../types/index.js';
+import { Device, WakeEvent, AppSettings, NetworkInterfaceDetail, WakeProgressState, UserSession, SystemMetrics } from '../types/index.js';
 
 const TOKEN_KEY = 'wol_auth_token';
 
@@ -118,7 +118,7 @@ export const api = {
 
   system: {
     getInterfaces: () => request<NetworkInterfaceDetail[]>('/api/system/interfaces'),
-    getHealth: () => request<any>('/api/system/health'),
+    getHealth: () => request<SystemMetrics>('/api/system/health'),
     getBackupUrl: () => '/api/system/backup',
   },
 };

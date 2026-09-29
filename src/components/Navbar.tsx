@@ -10,7 +10,8 @@ import {
   X,
   Radio
 } from 'lucide-react';
-import { UserSession } from '../types/index.js';
+import { UserSession, SystemMetrics } from '../types/index.js';
+import { PiTelemetryPopover } from './PiTelemetryPopover.js';
 
 interface NavbarProps {
   currentTab: 'dashboard' | 'devices' | 'history' | 'settings';
@@ -18,6 +19,8 @@ interface NavbarProps {
   user: UserSession | null;
   onLogout: () => void;
   rpiOnline: boolean;
+  systemInfo: SystemMetrics | null;
+  onRefreshMetrics?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -26,6 +29,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   user,
   onLogout,
   rpiOnline,
+  systemInfo,
+  onRefreshMetrics,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -76,22 +81,18 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Zone 3: Raspberry Pi Status & Actions */}
         <div className="hidden md:flex items-center gap-4">
-          {/* Raspberry Pi Live indicator */}
-          <div className="flex items-center gap-2 rounded-full bg-zinc-900 px-3 py-1 text-xs border border-zinc-800">
-            <span className={`relative flex h-2 w-2`}>
-              {rpiOnline && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
-              )}
-              <span className={`relative inline-flex h-2 w-2 rounded-full ${rpiOnline ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
-            </span>
-            <span className="text-zinc-300 font-medium">Raspberry Pi {rpiOnline ? 'Online' : 'Checking'}</span>
-          </div>
+          {/* Raspberry Pi Live indicator with hover/click telemetry popover */}
+          <PiTelemetryPopover 
+            rpiOnline={rpiOnline} 
+            systemInfo={systemInfo} 
+            onRefreshMetrics={onRefreshMetrics} 
+          />
 
           {user && (
             <button
               onClick={onLogout}
               title={`Logged in as ${user.username}. Click to log out.`}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:text-rose-400 hover:bg-zinc-900 rounded-lg transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:text-rose-400 hover:bg-zinc-900 rounded-lg transition-colors cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>Sign Out</span>
@@ -101,10 +102,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Mobile menu button */}
         <div className="flex md:hidden items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 py-1 text-xs border border-zinc-800">
-            <span className={`inline-block h-2 w-2 rounded-full ${rpiOnline ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
-            <span className="text-zinc-300 text-[11px]">Pi Online</span>
-          </div>
+          <PiTelemetryPopover 
+            rpiOnline={rpiOnline} 
+            systemInfo={systemInfo} 
+            onRefreshMetrics={onRefreshMetrics} 
+          />
 
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}

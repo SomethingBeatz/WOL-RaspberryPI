@@ -4,22 +4,18 @@ import fs from 'node:fs';
 import { getAvailableNetworkInterfaces } from '../services/networkService.js';
 import { getDatabasePath } from '../db/database.js';
 import { requireAuth } from './authMiddleware.js';
+import { getSystemMetrics } from '../services/systemService.js';
 
 export const systemRouter = Router();
 
-// System health (open for container healthchecks)
+// System health & telemetry metrics (open for healthchecks and live UI telemetry)
 systemRouter.get('/health', (req: Request, res: Response) => {
-  res.json({
-    status: 'healthy',
-    timestamp: new Date().toISOString(),
-    uptimeSeconds: Math.round(process.uptime()),
-    nodeVersion: process.version,
-    arch: os.arch(),
-    platform: os.platform(),
-    hostname: os.hostname(),
-    freeMemMb: Math.round(os.freemem() / 1024 / 1024),
-    totalMemMb: Math.round(os.totalmem() / 1024 / 1024),
-  });
+  try {
+    const metrics = getSystemMetrics();
+    res.json(metrics);
+  } catch (err: any) {
+    res.status(500).json({ status: 'error', error: err.message || 'Failed to inspect system' });
+  }
 });
 
 // Network interfaces (requires auth)

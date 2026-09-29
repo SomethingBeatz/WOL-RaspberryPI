@@ -14,7 +14,8 @@ import {
   AppSettings, 
   NetworkInterfaceDetail, 
   WakeProgressState, 
-  UserSession 
+  UserSession,
+  SystemMetrics 
 } from './types/index.js';
 import { CheckCircle2, AlertCircle, X } from 'lucide-react';
 
@@ -32,7 +33,7 @@ export default function App() {
   const [history, setHistory] = useState<WakeEvent[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [interfaces, setInterfaces] = useState<NetworkInterfaceDetail[]>([]);
-  const [systemInfo, setSystemInfo] = useState<any>(null);
+  const [systemInfo, setSystemInfo] = useState<SystemMetrics | null>(null);
   const [activeWakes, setActiveWakes] = useState<Record<number, WakeProgressState>>({});
   const [rpiOnline, setRpiOnline] = useState(true);
 
@@ -152,6 +153,24 @@ export default function App() {
 
     return () => clearInterval(timer);
   }, [user, activeWakes, devices]);
+
+  // Live Raspberry Pi telemetry polling (CPU, RAM, Temp, Uptime)
+  const fetchTelemetry = useCallback(async () => {
+    try {
+      const metrics = await api.system.getHealth();
+      setSystemInfo(metrics);
+      setRpiOnline(true);
+    } catch {
+      setRpiOnline(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    fetchTelemetry();
+    const interval = setInterval(fetchTelemetry, 4000);
+    return () => clearInterval(interval);
+  }, [user, fetchTelemetry]);
 
   // Wake single device
   const handleWake = async (id: number) => {
@@ -308,6 +327,8 @@ export default function App() {
         user={user}
         onLogout={handleLogout}
         rpiOnline={rpiOnline}
+        systemInfo={systemInfo}
+        onRefreshMetrics={fetchTelemetry}
       />
 
       {/* Main Content Area */}
