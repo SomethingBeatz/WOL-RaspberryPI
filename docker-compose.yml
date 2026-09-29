@@ -1,0 +1,45 @@
+services:
+  wol-manager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wol-manager:latest
+    container_name: wol-manager
+    restart: unless-stopped
+    
+    # Port mapping: Port 8080 on the Raspberry Pi maps to port 3000 inside the container.
+    # This prevents any port conflict with Pi-hole (which occupies port 80).
+    # If 8080 is in use, change the host port: e.g. "8090:3000" or set PORT in .env
+    ports:
+      - "${HOST_PORT:-8080}:3000"
+
+    # NOTE ON DOCKER NETWORKING FOR WAKE-ON-LAN:
+    # -------------------------------------------------------------
+    # Wake-on-LAN uses UDP broadcast packets (255.255.255.255 or subnet broadcast like 192.168.1.255).
+    #
+    # While bridge mode with subnet-directed broadcast works on many home setups,
+    # "network_mode: host" is the gold standard on Linux/Raspberry Pi for raw UDP broadcast.
+    #
+    # If you prefer host networking (recommended for 100% reliable UDP broadcast):
+    # 1. Uncomment "network_mode: host" below
+    # 2. Comment out the "ports:" section above
+    # 3. Set PORT=8080 in your .env file
+    #
+    # network_mode: host
+
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+      - JWT_SECRET=${JWT_SECRET:-change-this-to-a-secure-random-secret-key}
+      
+    volumes:
+      # Persistent SQLite storage outside container:
+      # Survives container updates, restarts, and Raspberry Pi reboots
+      - ./data:/app/data
+
+    # Sensible resource limits for Raspberry Pi 4 / 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M

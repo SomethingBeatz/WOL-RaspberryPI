@@ -1,0 +1,6 @@
+{
+  "name": "Wake-on-LAN Manager",
+  "description": "Self-hosted Wake-on-LAN (WoL) management dashboard designed for Raspberry Pi alongside Pi-hole with device monitoring, wake history, and UDP magic packet transmission.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

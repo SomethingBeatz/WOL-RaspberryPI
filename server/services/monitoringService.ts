@@ -1,0 +1,222 @@
+import { Device, WakeProgressState } from '../../src/types/index.js';
+import { sendMagicPacket } from './wolService.js';
+import { testDeviceConnectivity } from './networkService.js';
+import { updateDeviceStatus, getDeviceById } from './deviceService.js';
+import { addWakeEvent } from './historyService.js';
+import { getAllSettings } from './settingsService.js';
+
+interface ActiveMonitor {
+  state: WakeProgressState;
+  timer: NodeJS.Timeout | null;
+  timeoutTimer: NodeJS.Timeout | null;
+}
+
+const activeMonitors = new Map<number, ActiveMonitor>();
+
+export function getActiveWakeState(deviceId: number): WakeProgressState | null {
+  const monitor = activeMonitors.get(deviceId);
+  if (!monitor) return null;
+
+  // Calculate live elapsed seconds
+  if (monitor.state.status === 'WAKING') {
+    monitor.state.elapsedSeconds = Math.round((Date.now() - monitor.state.startTime) / 1000);
+  }
+  return monitor.state;
+}
+
+export function getAllActiveWakeStates(): Record<number, WakeProgressState> {
+  const states: Record<number, WakeProgressState> = {};
+  for (const [id, monitor] of activeMonitors.entries()) {
+    if (monitor.state.status === 'WAKING') {
+      monitor.state.elapsedSeconds = Math.round((Date.now() - monitor.state.startTime) / 1000);
+    }
+    states[id] = monitor.state;
+  }
+  return states;
+}
+
+/**
+ * Initiates the Wake-on-LAN sequence and polls the target device until it responds or times out.
+ */
+export async function triggerWakeSequence(device: Device, sourceIp = '127.0.0.1'): Promise<{
+  packetSent: boolean;
+  message: string;
+  error?: string;
+}> {
+  // Clear any existing monitor for this device
+  if (activeMonitors.has(device.id)) {
+    const existing = activeMonitors.get(device.id)!;
+    if (existing.timer) clearInterval(existing.timer);
+    if (existing.timeoutTimer) clearTimeout(existing.timeoutTimer);
+    activeMonitors.delete(device.id);
+  }
+
+  const settings = getAllSettings();
+  const broadcastAddr = device.broadcast_address || settings.broadcast_address || '255.255.255.255';
+  const port = device.wol_port || settings.default_wol_port || 9;
+
+  // 1. Send the UDP Magic Packet
+  const wolResult = await sendMagicPacket({
+    macAddress: device.mac_address,
+    broadcastAddress: broadcastAddr,
+    port,
+  });
+
+  if (!wolResult.success) {
+    addWakeEvent(device.id, device.name, 'FAILED', null, sourceIp, wolResult.error || 'Failed to send UDP packet');
+    return {
+      packetSent: false,
+      message: `Failed to transmit magic packet: ${wolResult.error}`,
+      error: wolResult.error,
+    };
+  }
+
+  // Update status to WAKING
+  updateDeviceStatus(device.id, 'WAKING');
+
+  const startTime = Date.now();
+  const monitorState: WakeProgressState = {
+    deviceId: device.id,
+    deviceName: device.name,
+    startTime,
+    elapsedSeconds: 0,
+    status: 'WAKING',
+    message: 'Magic packet sent. Awaiting device boot...',
+  };
+
+  // If device has no IP, we cannot actively poll connectivity
+  if (!device.ip_address || device.ip_address.trim() === '') {
+    addWakeEvent(device.id, device.name, 'SUCCESS', null, sourceIp, 'Magic packet broadcast sent (no IP configured for reachability probe)');
+    updateDeviceStatus(device.id, 'UNKNOWN');
+    return {
+      packetSent: true,
+      message: `Magic packet broadcast sent to ${device.mac_address} on port ${port}. Device has no IP address configured.`,
+    };
+  }
+
+  const pollingIntervalMs = Math.max(1, settings.polling_interval_sec) * 1000;
+  const timeoutMs = Math.max(10, settings.online_timeout_sec) * 1000;
+
+  const monitorObj: ActiveMonitor = {
+    state: monitorState,
+    timer: null,
+    timeoutTimer: null,
+  };
+  activeMonitors.set(device.id, monitorObj);
+
+  // Periodic polling function
+  const checkReachability = async () => {
+    const elapsedMs = Date.now() - startTime;
+    const elapsedSec = Math.round(elapsedMs / 1000);
+    monitorObj.state.elapsedSeconds = elapsedSec;
+
+    // Test connectivity
+    const probe = await testDeviceConnectivity(device.ip_address, device.mac_address);
+    if (probe.online) {
+      // Clean up timers
+      if (monitorObj.timer) clearInterval(monitorObj.timer);
+      if (monitorObj.timeoutTimer) clearTimeout(monitorObj.timeoutTimer);
+
+      const nowIso = new Date().toISOString();
+      updateDeviceStatus(device.id, 'ONLINE', nowIso);
+
+      monitorObj.state.status = 'ONLINE';
+      monitorObj.state.bootDetectedSeconds = elapsedSec;
+      monitorObj.state.message = `Boot detected after ${elapsedSec}s (${probe.detail})`;
+
+      addWakeEvent(
+        device.id,
+        device.name,
+        'SUCCESS',
+        elapsedMs,
+        sourceIp,
+        `Boot detected after ${elapsedSec}s via ${probe.method.toUpperCase()}`
+      );
+
+      // Keep success state available in memory for 15 seconds, then remove
+      setTimeout(() => {
+        activeMonitors.delete(device.id);
+      }, 15000);
+
+      return;
+    }
+  };
+
+  // Run first check after a brief initial delay
+  setTimeout(checkReachability, 1500);
+
+  // Interval timer
+  monitorObj.timer = setInterval(checkReachability, pollingIntervalMs);
+
+  // Overall timeout timer
+  monitorObj.timeoutTimer = setTimeout(() => {
+    if (monitorObj.timer) clearInterval(monitorObj.timer);
+
+    const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+    monitorObj.state.status = 'TIMEOUT';
+    monitorObj.state.message = `No response detected within ${elapsedSec}s`;
+
+    // Revert status to OFFLINE
+    updateDeviceStatus(device.id, 'OFFLINE');
+
+    addWakeEvent(
+      device.id,
+      device.name,
+      'TIMEOUT',
+      null,
+      sourceIp,
+      `Device did not respond to probes within ${settings.online_timeout_sec}s timeout`
+    );
+
+    // Keep timeout state visible for 15s
+    setTimeout(() => {
+      activeMonitors.delete(device.id);
+    }, 15000);
+  }, timeoutMs);
+
+  return {
+    packetSent: true,
+    message: `Magic packet transmitted to ${device.mac_address} (${broadcastAddr}:${port}). Actively monitoring boot...`,
+  };
+}
+
+/**
+ * Background routine to periodically refresh statuses of configured devices
+ */
+let backgroundScannerRunning = false;
+
+export function startBackgroundScanner() {
+  if (backgroundScannerRunning) return;
+  backgroundScannerRunning = true;
+
+  const runScan = async () => {
+    try {
+      const { getAllDevices } = await import('./deviceService.js');
+      const devices = getAllDevices();
+      for (const dev of devices) {
+        // Skip scanning if currently in active waking sequence
+        if (activeMonitors.has(dev.id) && activeMonitors.get(dev.id)?.state.status === 'WAKING') {
+          continue;
+        }
+
+        if (dev.enabled && dev.ip_address) {
+          const res = await testDeviceConnectivity(dev.ip_address, dev.mac_address);
+          if (res.online) {
+            updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
+          } else {
+            // Only update to OFFLINE if previously ONLINE or UNKNOWN
+            if (dev.status === 'ONLINE' || dev.status === 'UNKNOWN') {
+              updateDeviceStatus(dev.id, 'OFFLINE');
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore background scan error
+    }
+  };
+
+  // Run initial scan after 3s, then every 30s
+  setTimeout(runScan, 3000);
+  setInterval(runScan, 30000);
+}

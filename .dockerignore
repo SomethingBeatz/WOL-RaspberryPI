@@ -1,0 +1,10 @@
+node_modules
+dist
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.git
+.github
+.env
+npm-debug.log
+.DS_Store
