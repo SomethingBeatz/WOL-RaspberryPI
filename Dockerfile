@@ -12,6 +12,7 @@ RUN npm install --legacy-peer-deps
 
 # Copy configuration and source files
 COPY tsconfig.json vite.config.ts index.html metadata.json ./
+COPY public/ ./public/
 COPY src/ ./src/
 COPY server/ ./server/
 COPY server.ts ./
@@ -43,9 +44,6 @@ COPY --from=builder /app/dist ./dist
 # Copy backend TypeScript source files
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/server.ts ./server.ts
-
-# Switch to non-root user for security
-USER node
 
 # Expose container internal port
 EXPOSE 3000

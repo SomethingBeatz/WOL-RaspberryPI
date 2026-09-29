@@ -38,9 +38,3 @@ services:
       # Persistent SQLite storage outside container:
       # Survives container updates, restarts, and Raspberry Pi reboots
       - ./data:/app/data
-
-    # Sensible resource limits for Raspberry Pi 4 / 5
-    deploy:
-      resources:
-        limits:
-          memory: 256M

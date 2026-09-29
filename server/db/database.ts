@@ -4,13 +4,30 @@ import path from 'node:path';
 
 // Store SQLite in persistent data directory
 const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+try {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+} catch (err) {
+  console.warn('[WoL Manager] Warning creating data directory:', err);
 }
 
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'wol.db');
 
-export const db = new DatabaseSync(DB_PATH);
+let dbInstance: DatabaseSync;
+try {
+  dbInstance = new DatabaseSync(DB_PATH);
+} catch (err) {
+  console.error(`[WoL Manager] Could not write to ${DB_PATH}, attempting fallback in current directory:`, err);
+  try {
+    dbInstance = new DatabaseSync(path.resolve(process.cwd(), 'wol.db'));
+  } catch (err2) {
+    console.error('[WoL Manager] Fatal: Failed to initialize SQLite database:', err2);
+    throw err2;
+  }
+}
+
+export const db = dbInstance;
 
 // Enable WAL mode for better concurrent performance on Raspberry Pi
 db.exec('PRAGMA journal_mode = WAL;');
