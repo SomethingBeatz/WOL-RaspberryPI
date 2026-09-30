@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Server, Activity, Check, AlertCircle, RefreshCw } from 'lucide-react';
+import { X, Server, Activity, Check, AlertCircle, RefreshCw, Sparkles, Search, Wifi } from 'lucide-react';
 import { Device, DeviceType, NetworkInterfaceDetail } from '../types/index.js';
 import { api } from '../services/apiClient.js';
 
@@ -31,6 +31,10 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ online: boolean; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [autoDetecting, setAutoDetecting] = useState(false);
+  const [autoDetectMsg, setAutoDetectMsg] = useState<{ success: boolean; text: string } | null>(null);
+  const [scanningLan, setScanningLan] = useState(false);
+  const [discoveredDevices, setDiscoveredDevices] = useState<Array<{ ip: string; mac: string; iface: string }> | null>(null);
 
   useEffect(() => {
     if (initialDevice) {
@@ -104,6 +108,61 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
     } finally {
       setTesting(false);
     }
+  };
+
+  const handleAutoDetectIp = async () => {
+    if (!isMacValid()) {
+      setError('Please enter a valid 12-character MAC address first');
+      return;
+    }
+    setAutoDetecting(true);
+    setAutoDetectMsg(null);
+    setError(null);
+    try {
+      const res = await api.devices.discoverIp(mac);
+      if (res.found && res.ip) {
+        setIp(res.ip);
+        setAutoDetectMsg({
+          success: true,
+          text: `Auto-pulled dynamic IP: ${res.ip} from Raspberry Pi ARP table!`,
+        });
+      } else {
+        setAutoDetectMsg({
+          success: false,
+          text: 'MAC not in ARP cache yet (device may be asleep or off). You can leave IP blank — the Pi will auto-detect and save the dynamic IP as soon as it boots!',
+        });
+      }
+    } catch (err: any) {
+      setAutoDetectMsg({
+        success: false,
+        text: err.message || 'Failed to query ARP table',
+      });
+    } finally {
+      setAutoDetecting(false);
+    }
+  };
+
+  const handleScanLan = async () => {
+    setScanningLan(true);
+    setError(null);
+    try {
+      const res = await api.devices.scanNetwork();
+      setDiscoveredDevices(res);
+    } catch (err: any) {
+      setError('Failed to scan local network: ' + (err.message || 'Unknown error'));
+    } finally {
+      setScanningLan(false);
+    }
+  };
+
+  const handleSelectDiscovered = (d: { ip: string; mac: string }) => {
+    setMac(d.mac);
+    setIp(d.ip);
+    setDiscoveredDevices(null);
+    setAutoDetectMsg({
+      success: true,
+      text: `Selected ${d.ip} (${d.mac})`,
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -188,6 +247,61 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
             />
           </div>
 
+          {/* LAN Auto-Discovery Bar */}
+          <div className="flex items-center justify-between p-2.5 rounded-lg bg-zinc-800/50 border border-zinc-700/60">
+            <div className="flex items-center gap-2 text-xs text-zinc-300">
+              <Wifi className="h-4 w-4 text-emerald-400" />
+              <span>Need help finding MAC or IP?</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleScanLan}
+              disabled={scanningLan}
+              className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-md transition-colors cursor-pointer"
+            >
+              <Search className={`h-3 w-3 ${scanningLan ? 'animate-spin' : ''}`} />
+              <span>{scanningLan ? 'Scanning...' : 'Scan LAN for Devices'}</span>
+            </button>
+          </div>
+
+          {/* Discovered Devices Picker */}
+          {discoveredDevices && (
+            <div className="rounded-xl border border-zinc-700 bg-zinc-950/90 p-3 space-y-2 animate-in fade-in duration-150">
+              <div className="flex items-center justify-between text-xs text-zinc-300 pb-1.5 border-b border-zinc-800">
+                <span className="font-medium">Discovered Active Devices ({discoveredDevices.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setDiscoveredDevices(null)}
+                  className="text-[11px] text-zinc-500 hover:text-zinc-300"
+                >
+                  Dismiss
+                </button>
+              </div>
+
+              {discoveredDevices.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-2">No active devices responded to scan yet.</p>
+              ) : (
+                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                  {discoveredDevices.map((d) => (
+                    <button
+                      key={d.mac + d.ip}
+                      type="button"
+                      onClick={() => handleSelectDiscovered(d)}
+                      className="w-full flex items-center justify-between p-2 rounded-lg bg-zinc-900/80 hover:bg-emerald-950/30 hover:border-emerald-500/40 border border-zinc-800 text-left transition-colors cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-emerald-400 group-hover:text-emerald-300">{d.ip}</span>
+                        <span className="text-[11px] text-zinc-500">({d.iface})</span>
+                      </div>
+                      <span className="font-mono text-xs text-zinc-400 group-hover:text-zinc-200">{d.mac}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="text-[10px] text-zinc-500 italic">Click any device to autofill MAC and dynamic IP.</p>
+            </div>
+          )}
+
           {/* MAC Address */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -212,7 +326,7 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
               }`}
             />
             <p className="mt-1 text-[11px] text-zinc-500">
-              Find this on your target PC via <code className="text-zinc-400">getmac</code> or <code className="text-zinc-400">ipconfig /all</code>.
+              Unique hardware address of your PC's network card. Never changes even on dynamic DHCP.
             </p>
           </div>
 
@@ -220,27 +334,59 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-medium text-zinc-300">
-                IP Address <span className="text-zinc-500 font-normal">(for online/boot detection)</span>
+                IP Address <span className="text-zinc-500 font-normal">(Dynamic DHCP / Optional)</span>
               </label>
-              {initialDevice?.id && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleTestConnection}
-                  disabled={testing || !ip}
-                  className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 disabled:opacity-40"
+                  onClick={handleAutoDetectIp}
+                  disabled={autoDetecting || !isMacValid()}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  title="Query Raspberry Pi ARP cache to find the current IP address for this MAC"
                 >
-                  <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
-                  <span>Test Probe</span>
+                  <Sparkles className={`h-3 w-3 ${autoDetecting ? 'animate-spin' : ''}`} />
+                  <span>{autoDetecting ? 'Detecting...' : 'Auto-Pull IP'}</span>
                 </button>
-              )}
+
+                {initialDevice?.id && (
+                  <button
+                    type="button"
+                    onClick={handleTestConnection}
+                    disabled={testing || !ip}
+                    className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 disabled:opacity-40 cursor-pointer border-l border-zinc-700 pl-2"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
+                    <span>Test Probe</span>
+                  </button>
+                )}
+              </div>
             </div>
             <input
               type="text"
-              placeholder="192.168.1.50"
+              placeholder="e.g. 192.168.1.50 (or leave blank for auto-discovery)"
               value={ip}
-              onChange={(e) => setIp(e.target.value)}
+              onChange={(e) => {
+                setIp(e.target.value);
+                setAutoDetectMsg(null);
+              }}
               className="w-full font-mono rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-2 text-sm text-white placeholder-zinc-500 focus:border-emerald-500 focus:outline-hidden"
             />
+
+            {autoDetectMsg && (
+              <div className={`mt-2 flex items-start gap-1.5 text-xs px-2.5 py-1.5 rounded-md ${
+                autoDetectMsg.success
+                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                  : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+              }`}>
+                {autoDetectMsg.success ? <Check className="h-3.5 w-3.5 shrink-0 mt-0.5" /> : <Activity className="h-3.5 w-3.5 shrink-0 mt-0.5" />}
+                <span>{autoDetectMsg.text}</span>
+              </div>
+            )}
+
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Leave blank or enter current IP. The Raspberry Pi automatically tracks dynamic DHCP IP changes by MAC address.
+            </p>
+
             {testResult && (
               <div className={`mt-2 flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md ${
                 testResult.online

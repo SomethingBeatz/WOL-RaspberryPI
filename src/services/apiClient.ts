@@ -100,6 +100,8 @@ export const api = {
         method: 'POST',
       }),
     getActiveWakes: () => request<Record<number, WakeProgressState>>('/api/devices/active-wakes'),
+    discoverIp: (mac: string) => request<{ mac: string; ip: string | null; found: boolean }>(`/api/devices/discover-ip?mac=${encodeURIComponent(mac)}`),
+    scanNetwork: () => request<Array<{ ip: string; mac: string; iface: string }>>('/api/devices/scan-network'),
   },
 
   history: {

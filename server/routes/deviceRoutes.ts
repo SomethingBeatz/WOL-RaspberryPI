@@ -12,7 +12,7 @@ import {
   getActiveWakeState,
   getAllActiveWakeStates,
 } from '../services/monitoringService.js';
-import { testDeviceConnectivity } from '../services/networkService.js';
+import { testDeviceConnectivity, resolveIpFromMac, scanLocalNetwork } from '../services/networkService.js';
 import { requireAuth, AuthenticatedRequest } from './authMiddleware.js';
 
 export const deviceRouter = Router();
@@ -45,6 +45,30 @@ deviceRouter.get('/', (req: AuthenticatedRequest, res: Response) => {
 deviceRouter.get('/active-wakes', (req: AuthenticatedRequest, res: Response) => {
   const activeWakes = getAllActiveWakeStates();
   res.json(activeWakes);
+});
+
+// Auto-discover dynamic IP address by MAC address from ARP cache
+deviceRouter.get('/discover-ip', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const mac = req.query.mac as string;
+    if (!mac) {
+      return res.status(400).json({ error: 'Missing mac query parameter' });
+    }
+    const ip = await resolveIpFromMac(mac);
+    res.json({ mac, ip, found: !!ip });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to resolve IP from MAC' });
+  }
+});
+
+// Scan local network for active devices and their dynamic IPs / MACs
+deviceRouter.get('/scan-network', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const devices = await scanLocalNetwork();
+    res.json(devices);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to scan local network' });
+  }
 });
 
 // Get single device

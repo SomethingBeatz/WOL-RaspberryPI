@@ -1,7 +1,7 @@
 import { Device, WakeProgressState } from '../../src/types/index.js';
 import { sendMagicPacket } from './wolService.js';
-import { testDeviceConnectivity } from './networkService.js';
-import { updateDeviceStatus, getDeviceById } from './deviceService.js';
+import { testDeviceConnectivity, resolveIpFromMac } from './networkService.js';
+import { updateDeviceStatus, getDeviceById, updateDevice } from './deviceService.js';
 import { addWakeEvent } from './historyService.js';
 import { getAllSettings } from './settingsService.js';
 
@@ -84,14 +84,14 @@ export async function triggerWakeSequence(device: Device, sourceIp = '127.0.0.1'
     message: 'Magic packet sent. Awaiting device boot...',
   };
 
-  // If device has no IP, we cannot actively poll connectivity
-  if (!device.ip_address || device.ip_address.trim() === '') {
-    addWakeEvent(device.id, device.name, 'SUCCESS', null, sourceIp, 'Magic packet broadcast sent (no IP configured for reachability probe)');
-    updateDeviceStatus(device.id, 'UNKNOWN');
-    return {
-      packetSent: true,
-      message: `Magic packet broadcast sent to ${device.mac_address} on port ${port}. Device has no IP address configured.`,
-    };
+  // If device has no IP, attempt immediate MAC resolution from ARP cache
+  let currentIp = device.ip_address?.trim() || '';
+  if (!currentIp) {
+    const autoResolved = await resolveIpFromMac(device.mac_address, broadcastAddr);
+    if (autoResolved) {
+      currentIp = autoResolved;
+      updateDevice(device.id, { ip_address: autoResolved });
+    }
   }
 
   const pollingIntervalMs = Math.max(1, settings.polling_interval_sec) * 1000;
@@ -104,14 +104,42 @@ export async function triggerWakeSequence(device: Device, sourceIp = '127.0.0.1'
   };
   activeMonitors.set(device.id, monitorObj);
 
-  // Periodic polling function
+  // Periodic polling function with dynamic IP resolution
   const checkReachability = async () => {
     const elapsedMs = Date.now() - startTime;
     const elapsedSec = Math.round(elapsedMs / 1000);
     monitorObj.state.elapsedSeconds = elapsedSec;
 
+    // If IP is missing or unverified, probe ARP table by MAC
+    if (!currentIp) {
+      const discovered = await resolveIpFromMac(device.mac_address, broadcastAddr);
+      if (discovered) {
+        currentIp = discovered;
+        updateDevice(device.id, { ip_address: discovered });
+      }
+    }
+
     // Test connectivity
-    const probe = await testDeviceConnectivity(device.ip_address, device.mac_address);
+    const probe = currentIp 
+      ? await testDeviceConnectivity(currentIp, device.mac_address)
+      : { online: false, method: 'none' as const, detail: 'Waiting for dynamic IP assignment via DHCP...' };
+
+    // If probing current IP failed, check if DHCP gave it a different IP
+    if (!probe.online && device.mac_address) {
+      const refreshedIp = await resolveIpFromMac(device.mac_address, broadcastAddr);
+      if (refreshedIp && refreshedIp !== currentIp) {
+        currentIp = refreshedIp;
+        updateDevice(device.id, { ip_address: refreshedIp });
+        const retryProbe = await testDeviceConnectivity(currentIp, device.mac_address);
+        if (retryProbe.online) {
+          probe.online = true;
+          probe.latencyMs = retryProbe.latencyMs;
+          probe.method = retryProbe.method;
+          probe.detail = `Detected on new dynamic IP ${refreshedIp} (${retryProbe.detail})`;
+        }
+      }
+    }
+
     if (probe.online) {
       // Clean up timers
       if (monitorObj.timer) clearInterval(monitorObj.timer);
@@ -130,15 +158,13 @@ export async function triggerWakeSequence(device: Device, sourceIp = '127.0.0.1'
         'SUCCESS',
         elapsedMs,
         sourceIp,
-        `Boot detected after ${elapsedSec}s via ${probe.method.toUpperCase()}`
+        `Boot detected after ${elapsedSec}s on ${currentIp || 'LAN'} via ${probe.method.toUpperCase()}`
       );
 
       // Keep success state available in memory for 15 seconds, then remove
       setTimeout(() => {
         activeMonitors.delete(device.id);
       }, 15000);
-
-      return;
     }
   };
 

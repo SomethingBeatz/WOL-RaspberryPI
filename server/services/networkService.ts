@@ -121,21 +121,41 @@ export async function checkTcp(ip: string, port: number, timeoutMs = 700): Promi
 }
 
 /**
- * Checks Linux ARP cache (/proc/net/arp) to see if the device was recently reachable.
+ * Normalizes a MAC address string to standard format: AA:BB:CC:DD:EE:FF
  */
-export function checkArpTable(ip: string, targetMac?: string): boolean {
+export function normalizeMac(mac: string): string {
+  const clean = (mac || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (clean.length !== 12) return mac.toUpperCase();
+  const parts: string[] = [];
+  for (let i = 0; i < 12; i += 2) {
+    parts.push(clean.substring(i, i + 2));
+  }
+  return parts.join(':');
+}
+
+export interface ArpEntry {
+  ip: string;
+  mac: string;
+  iface: string;
+}
+
+/**
+ * Reads the host Linux ARP table (/proc/net/arp).
+ */
+export function getArpEntries(): ArpEntry[] {
+  const entries: ArpEntry[] = [];
   try {
-    if (!fs.existsSync('/proc/net/arp')) return false;
-    const arpData = fs.readFileSync('/proc/net/arp', 'utf-8');
-    const lines = arpData.split('\n').slice(1); // skip header
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length >= 4) {
-        const tableIp = parts[0];
-        const tableMac = parts[3].toUpperCase();
-        if (tableIp === ip && tableMac !== '00:00:00:00:00:00') {
-          if (!targetMac || tableMac === targetMac.toUpperCase()) {
-            return true;
+    if (fs.existsSync('/proc/net/arp')) {
+      const arpData = fs.readFileSync('/proc/net/arp', 'utf-8');
+      const lines = arpData.split('\n').slice(1); // skip header
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length >= 6) {
+          const ip = parts[0];
+          const mac = normalizeMac(parts[3]);
+          const iface = parts[5];
+          if (mac !== '00:00:00:00:00:00' && isValidIPv4(ip)) {
+            entries.push({ ip, mac, iface });
           }
         }
       }
@@ -143,7 +163,75 @@ export function checkArpTable(ip: string, targetMac?: string): boolean {
   } catch {
     // Non-linux or permission error
   }
-  return false;
+  return entries;
+}
+
+/**
+ * Checks Linux ARP cache (/proc/net/arp) to see if the device was recently reachable.
+ */
+export function checkArpTable(ip: string, targetMac?: string): boolean {
+  const entries = getArpEntries();
+  const normTarget = targetMac ? normalizeMac(targetMac) : undefined;
+  return entries.some((e) => e.ip === ip && (!normTarget || e.mac === normTarget));
+}
+
+/**
+ * Automatically discovers the current dynamic IP address for a given MAC address.
+ * 1. Checks current ARP table in memory.
+ * 2. If not found, sends a rapid broadcast ping on local interfaces to refresh ARP cache.
+ * 3. Re-reads ARP table and returns the matched IP.
+ */
+export async function resolveIpFromMac(mac: string, broadcastAddress = '255.255.255.255'): Promise<string | null> {
+  const normMac = normalizeMac(mac);
+  if (!normMac || normMac.replace(/[^0-9A-F]/g, '').length !== 12) return null;
+
+  // 1. Immediate check in existing ARP table
+  const initial = getArpEntries().find((e) => e.mac === normMac);
+  if (initial) return initial.ip;
+
+  // 2. Trigger a rapid broadcast ping to awaken ARP responses on the LAN
+  try {
+    const isLinux = process.platform === 'linux';
+    const pingCmd = 'ping';
+    const args = isLinux
+      ? ['-c', '1', '-w', '1', '-b', broadcastAddress]
+      : ['-c', '1', '-W', '1', broadcastAddress];
+
+    await new Promise<void>((resolve) => {
+      execFile(pingCmd, args, { timeout: 1200 }, () => resolve());
+    });
+  } catch {
+    // Ping broadcast error is non-fatal
+  }
+
+  // 3. Wait a moment for network switch & kernel ARP table to update
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  // 4. Re-check ARP table
+  const refreshed = getArpEntries().find((e) => e.mac === normMac);
+  return refreshed ? refreshed.ip : null;
+}
+
+/**
+ * Scans local network for active neighbors and returns discovered devices.
+ */
+export async function scanLocalNetwork(): Promise<Array<{ ip: string; mac: string; iface: string }>> {
+  // First send ping to populate ARP cache if broadcast is available
+  const ifaces = getAvailableNetworkInterfaces().filter((i) => !i.internal);
+  for (const iface of ifaces) {
+    if (iface.broadcast && iface.broadcast !== '255.255.255.255') {
+      try {
+        await new Promise<void>((resolve) => {
+          execFile('ping', ['-c', '1', '-w', '1', '-b', iface.broadcast], { timeout: 1000 }, () => resolve());
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  return getArpEntries();
 }
 
 /**
