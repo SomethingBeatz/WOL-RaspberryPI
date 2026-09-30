@@ -225,13 +225,32 @@ export function startBackgroundScanner() {
           continue;
         }
 
-        if (dev.enabled && dev.ip_address) {
-          const res = await testDeviceConnectivity(dev.ip_address, dev.mac_address);
-          if (res.online) {
-            updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
-          } else {
-            // Only update to OFFLINE if previously ONLINE or UNKNOWN
-            if (dev.status === 'ONLINE' || dev.status === 'UNKNOWN') {
+        if (dev.enabled) {
+          // If the device is currently OFFLINE, avoid active pinging so the sleeping NIC is never disturbed.
+          // Instead, check passive Linux ARP table first (0 packets sent across network).
+          if (dev.status === 'OFFLINE') {
+            const detectedIp = await resolveIpFromMac(dev.mac_address);
+            if (detectedIp) {
+              // Device has spoken on the network! Verify connectivity
+              const res = await testDeviceConnectivity(detectedIp, dev.mac_address);
+              if (res.online) {
+                if (detectedIp !== dev.ip_address) {
+                  updateDevice(dev.id, { ip_address: detectedIp });
+                }
+                updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
+              }
+            }
+            continue;
+          }
+
+          // If the device is ONLINE or UNKNOWN, check if it is still active
+          const targetIp = dev.ip_address || (await resolveIpFromMac(dev.mac_address));
+          if (targetIp) {
+            const res = await testDeviceConnectivity(targetIp, dev.mac_address);
+            if (res.online) {
+              updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
+            } else {
+              // Switched off or went to sleep
               updateDeviceStatus(dev.id, 'OFFLINE');
             }
           }
