@@ -152,9 +152,11 @@ export function getArpEntries(): ArpEntry[] {
         const parts = line.trim().split(/\s+/);
         if (parts.length >= 6) {
           const ip = parts[0];
+          const flags = parts[2];
           const mac = normalizeMac(parts[3]);
           const iface = parts[5];
-          if (mac !== '00:00:00:00:00:00' && isValidIPv4(ip)) {
+          // Flags: 0x0 or 0 = incomplete (unreachable), 0x2 = complete
+          if (flags !== '0x0' && flags !== '0' && mac !== '00:00:00:00:00:00' && isValidIPv4(ip)) {
             entries.push({ ip, mac, iface });
           }
         }
@@ -250,11 +252,29 @@ export async function checkPing(ip: string, timeoutSec = 1): Promise<{ online: b
 
   return new Promise((resolve) => {
     const start = performance.now();
-    execFile(pingCmd, args, { timeout: (timeoutSec + 1) * 1000 }, (error, stdout) => {
+    execFile(pingCmd, args, { timeout: (timeoutSec + 1) * 1000 }, (error, stdout, stderr) => {
+      const output = `${stdout || ''} ${stderr || ''}`;
       const latencyMs = Math.round(performance.now() - start);
-      if (!error) {
-        // Parse latency from ping output if possible
-        const match = stdout.match(/time[=<]([\d.]+)\s*ms/i);
+
+      // Verify that this is not an unreachable error response
+      const lower = output.toLowerCase();
+      const isUnreachable =
+        lower.includes('destination host unreachable') ||
+        lower.includes('destination net unreachable') ||
+        lower.includes('100% packet loss') ||
+        lower.includes('100% loss') ||
+        lower.includes('0 received') ||
+        lower.includes('0 packets received') ||
+        lower.includes('request timed out') ||
+        lower.includes('unknown host') ||
+        lower.includes('transmit failed');
+
+      const isReceived =
+        (output.includes('bytes from') || output.includes('Reply from')) &&
+        !isUnreachable;
+
+      if (!error && isReceived) {
+        const match = output.match(/time[=<]([\d.]+)\s*ms/i);
         const parsedLatency = match ? Math.round(parseFloat(match[1])) : latencyMs;
         resolve({ online: true, latencyMs: parsedLatency });
       } else {
@@ -266,35 +286,19 @@ export async function checkPing(ip: string, timeoutSec = 1): Promise<{ online: b
 
 /**
  * Multi-layer connectivity check:
- * 1. Probes common TCP ports (445 SMB for Windows, 3389 RDP, 22 SSH, 80 HTTP, 8080)
- * 2. Runs ICMP ping
- * 3. Inspects Linux ARP table
+ * 1. Probes ICMP ping
+ * 2. Probes common TCP ports (445 SMB for Windows, 3389 RDP, 22 SSH, 80 HTTP, 8080)
+ * 
+ * NOTE: We deliberately DO NOT use the Linux ARP cache (/proc/net/arp) to declare a device
+ * "online". The Linux kernel retains stale ARP entries for up to 20-30 minutes after a device
+ * shuts down. Only active network responses prove a host is currently powered on!
  */
 export async function testDeviceConnectivity(ip: string, mac?: string): Promise<ConnectivityResult> {
   if (!isValidIPv4(ip)) {
     return { online: false, method: 'none', detail: 'Invalid or missing IP address' };
   }
 
-  // 1. Check TCP ports commonly open or responding on LAN devices:
-  // 445 = Windows SMB / File Sharing (almost all Windows PCs)
-  // 3389 = Remote Desktop
-  // 22 = SSH (Linux / Pi)
-  // 80 = Web
-  // 8080 = Dev/Alt Web
-  const candidatePorts = [445, 3389, 22, 80, 8080];
-  for (const port of candidatePorts) {
-    const tcpResult = await checkTcp(ip, port, 600);
-    if (tcpResult.online) {
-      return {
-        online: true,
-        latencyMs: tcpResult.latencyMs,
-        method: 'tcp',
-        detail: `TCP port ${port} responded (${tcpResult.status})`,
-      };
-    }
-  }
-
-  // 2. Try ICMP Ping
+  // 1. Try ICMP Ping (standard network reachability test)
   const pingResult = await checkPing(ip, 1);
   if (pingResult.online) {
     return {
@@ -305,19 +309,29 @@ export async function testDeviceConnectivity(ip: string, mac?: string): Promise<
     };
   }
 
-  // 3. Check ARP table
-  if (checkArpTable(ip, mac)) {
-    return {
-      online: true,
-      latencyMs: 1,
-      method: 'arp',
-      detail: 'Device present in local ARP table',
-    };
+  // 2. Check TCP ports (in case ICMP is blocked by Windows Firewall)
+  // 445 = Windows SMB / File Sharing (open on almost all Windows PCs)
+  // 3389 = Remote Desktop
+  // 22 = SSH (Linux / Pi / Server)
+  // 80 = Web
+  // 8080 = Alt Web
+  const candidatePorts = [445, 3389, 22, 80, 8080];
+  for (const port of candidatePorts) {
+    const tcpResult = await checkTcp(ip, port, 500);
+    if (tcpResult.online) {
+      return {
+        online: true,
+        latencyMs: tcpResult.latencyMs,
+        method: 'tcp',
+        detail: `TCP port ${port} responded (${tcpResult.status})`,
+      };
+    }
   }
 
+  // Both ICMP and TCP failed: the device is definitely OFFLINE
   return {
     online: false,
     method: 'none',
-    detail: 'No response to TCP probes, ICMP ping, or ARP lookup',
+    detail: 'No response to ICMP ping or TCP probes',
   };
 }
