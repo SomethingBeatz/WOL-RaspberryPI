@@ -9,6 +9,7 @@ import {
   resetRateLimit,
 } from '../services/authService.js';
 import { requireAuth, AuthenticatedRequest } from './authMiddleware.js';
+import { getClientIp } from './clientIp.js';
 
 export const authRouter = Router();
 
@@ -45,7 +46,7 @@ authRouter.post('/setup', (req: Request, res: Response) => {
 
 // User login
 authRouter.post('/login', (req: Request, res: Response) => {
-  const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = getClientIp(req);
 
   if (!checkRateLimit(clientIp)) {
     return res.status(429).json({

@@ -17,7 +17,10 @@ services:
       - NODE_ENV=production
       - PORT=${PORT:-8080}
       - DATA_DIR=/app/data
-      - JWT_SECRET=${JWT_SECRET:-change-this-to-a-secure-random-secret-key}
+      # Leave JWT_SECRET unset to auto-generate a secure one in ./data/.jwt_secret
+      - JWT_SECRET=${JWT_SECRET:-}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - OFFLINE_PROBE_INTERVAL_SEC=${OFFLINE_PROBE_INTERVAL_SEC:-120}
       
     volumes:
       # Persistent SQLite storage outside container:

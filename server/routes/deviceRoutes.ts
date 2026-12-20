@@ -14,6 +14,7 @@ import {
 } from '../services/monitoringService.js';
 import { testDeviceConnectivity, resolveIpFromMac, scanLocalNetwork } from '../services/networkService.js';
 import { requireAuth, AuthenticatedRequest } from './authMiddleware.js';
+import { getClientIp } from './clientIp.js';
 
 export const deviceRouter = Router();
 
@@ -160,7 +161,7 @@ deviceRouter.post('/:id/wake', async (req: AuthenticatedRequest, res: Response) 
     return res.status(404).json({ error: 'Device not found' });
   }
 
-  const sourceIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
+  const sourceIp = getClientIp(req);
 
   try {
     const result = await triggerWakeSequence(device, sourceIp);
@@ -215,7 +216,7 @@ deviceRouter.post('/:id/test', async (req: AuthenticatedRequest, res: Response) 
 deviceRouter.post('/wake-all', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const devices = getAllDevices().filter((d) => d.enabled);
-    const sourceIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
+    const sourceIp = getClientIp(req);
 
     const results = [];
     for (const dev of devices) {
