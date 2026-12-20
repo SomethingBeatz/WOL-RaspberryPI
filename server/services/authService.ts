@@ -1,9 +1,52 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { db } from '../db/database.js';
 import { UserSession } from '../../src/types/index.js';
+import { getAllSettings } from './settingsService.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'wol-rpi-secret-key-change-in-production';
+// Placeholder secrets that ship in this public repo. Anyone can read them, so
+// tokens signed with them could be forged - never use them for signing.
+const KNOWN_DEFAULT_SECRETS = new Set([
+  'wol-rpi-secret-key-change-in-production',
+  'change-this-to-a-secure-random-secret-key',
+  'replace-with-a-random-secret-key-32-chars',
+]);
+
+/**
+ * Uses JWT_SECRET from the environment if it is a real secret. Otherwise
+ * generates a random one on first start and keeps it in the data directory,
+ * so sessions survive restarts without anyone having to configure anything.
+ */
+function resolveJwtSecret(): string {
+  const fromEnv = process.env.JWT_SECRET?.trim();
+  if (fromEnv && !KNOWN_DEFAULT_SECRETS.has(fromEnv) && fromEnv.length >= 16) {
+    return fromEnv;
+  }
+
+  const dataDir = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
+  const secretFile = path.join(dataDir, '.jwt_secret');
+  try {
+    const existing = fs.readFileSync(secretFile, 'utf-8').trim();
+    if (existing.length >= 32) return existing;
+  } catch {
+    // Not created yet
+  }
+
+  const generated = crypto.randomBytes(48).toString('hex');
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    console.log(`[WoL Manager] No custom JWT_SECRET set - generated a random one in ${secretFile}`);
+  } catch (err) {
+    console.warn('[WoL Manager] Could not persist generated JWT secret; sessions will reset on restart:', err);
+  }
+  return generated;
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 // Rate limiting in-memory store
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -85,7 +128,8 @@ export function login(username: string, password: string): { user: UserSession; 
   const token = jwt.sign(
     { id: user.id, username: user.username },
     JWT_SECRET,
-    { expiresIn: '30d' }
+    // Honour the "Session timeout" setting (was hard-coded to 30 days)
+    { expiresIn: `${Math.max(1, getAllSettings().session_timeout_hours || 72)}h` }
   );
 
   return { user, token };

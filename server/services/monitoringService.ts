@@ -207,61 +207,87 @@ export async function triggerWakeSequence(device: Device, sourceIp = '127.0.0.1'
 }
 
 /**
- * Background routine to periodically refresh statuses of configured devices
+ * Background routine to periodically refresh statuses of configured devices.
+ *
+ * ONLINE / UNKNOWN devices are probed every scan (30s).
+ * OFFLINE devices are first checked passively via the ARP table. Because the Pi
+ * rarely talks to a machine that was switched on by hand, its ARP entry often
+ * never appears - so OFFLINE devices with a known IP also get a direct probe on
+ * a slower cadence (OFFLINE_PROBE_INTERVAL_SEC, default 120s, 0 = passive only).
+ * Without this, a device powered on outside the app could show OFFLINE forever.
  */
+const SCAN_INTERVAL_MS = 30_000;
+const OFFLINE_PROBE_INTERVAL_MS = (() => {
+  const raw = Number(process.env.OFFLINE_PROBE_INTERVAL_SEC ?? 120);
+  return Number.isFinite(raw) && raw >= 0 ? raw * 1000 : 120_000;
+})();
+
 let backgroundScannerRunning = false;
+let scanInProgress = false;
+let lastOfflineProbeAt = 0;
+
+async function refreshDevice(dev: Device, probeOffline: boolean): Promise<void> {
+  // Skip devices that are mid-wake: the wake monitor owns their status
+  if (activeMonitors.get(dev.id)?.state.status === 'WAKING') return;
+  if (!dev.enabled) return;
+
+  if (dev.status === 'OFFLINE') {
+    // 1. Passive: has the device shown up in the ARP table? (no packets sent to it)
+    const detectedIp = await resolveIpFromMac(dev.mac_address);
+    // 2. Active (slow cadence): probe its last known IP directly
+    const candidateIp = detectedIp || (probeOffline ? dev.ip_address?.trim() : '');
+    if (!candidateIp) return;
+
+    const res = await testDeviceConnectivity(candidateIp, dev.mac_address);
+    if (res.online) {
+      if (candidateIp !== dev.ip_address) {
+        updateDevice(dev.id, { ip_address: candidateIp });
+      }
+      updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
+    }
+    return;
+  }
+
+  // ONLINE or UNKNOWN: check it is still up
+  const targetIp = dev.ip_address || (await resolveIpFromMac(dev.mac_address));
+  if (!targetIp) return;
+  const res = await testDeviceConnectivity(targetIp, dev.mac_address);
+  if (res.online) {
+    updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
+  } else {
+    updateDeviceStatus(dev.id, 'OFFLINE');
+  }
+}
 
 export function startBackgroundScanner() {
   if (backgroundScannerRunning) return;
   backgroundScannerRunning = true;
 
   const runScan = async () => {
+    // A slow scan (several offline devices x TCP timeouts) must not overlap the next one
+    if (scanInProgress) return;
+    scanInProgress = true;
     try {
       const { getAllDevices } = await import('./deviceService.js');
       const devices = getAllDevices();
-      for (const dev of devices) {
-        // Skip scanning if currently in active waking sequence
-        if (activeMonitors.has(dev.id) && activeMonitors.get(dev.id)?.state.status === 'WAKING') {
-          continue;
-        }
 
-        if (dev.enabled) {
-          // If the device is currently OFFLINE, avoid active pinging so the sleeping NIC is never disturbed.
-          // Instead, check passive Linux ARP table first (0 packets sent across network).
-          if (dev.status === 'OFFLINE') {
-            const detectedIp = await resolveIpFromMac(dev.mac_address);
-            if (detectedIp) {
-              // Device has spoken on the network! Verify connectivity
-              const res = await testDeviceConnectivity(detectedIp, dev.mac_address);
-              if (res.online) {
-                if (detectedIp !== dev.ip_address) {
-                  updateDevice(dev.id, { ip_address: detectedIp });
-                }
-                updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
-              }
-            }
-            continue;
-          }
+      const now = Date.now();
+      const probeOffline = OFFLINE_PROBE_INTERVAL_MS > 0 && now - lastOfflineProbeAt >= OFFLINE_PROBE_INTERVAL_MS;
+      if (probeOffline) lastOfflineProbeAt = now;
 
-          // If the device is ONLINE or UNKNOWN, check if it is still active
-          const targetIp = dev.ip_address || (await resolveIpFromMac(dev.mac_address));
-          if (targetIp) {
-            const res = await testDeviceConnectivity(targetIp, dev.mac_address);
-            if (res.online) {
-              updateDeviceStatus(dev.id, 'ONLINE', new Date().toISOString());
-            } else {
-              // Switched off or went to sleep
-              updateDeviceStatus(dev.id, 'OFFLINE');
-            }
-          }
-        }
+      // Probe devices in parallel - each check is network I/O, not CPU
+      const results = await Promise.allSettled(devices.map((dev) => refreshDevice(dev, probeOffline)));
+      for (const r of results) {
+        if (r.status === 'rejected') console.warn('[WoL Manager] Status check failed:', r.reason);
       }
-    } catch {
-      // Ignore background scan error
+    } catch (err) {
+      console.warn('[WoL Manager] Background scan error:', err);
+    } finally {
+      scanInProgress = false;
     }
   };
 
   // Run initial scan after 3s, then every 30s
   setTimeout(runScan, 3000);
-  setInterval(runScan, 30000);
+  setInterval(runScan, SCAN_INTERVAL_MS);
 }
